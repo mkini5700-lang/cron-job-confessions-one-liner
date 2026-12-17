@@ -1,33 +1,32 @@
 #!/usr/bin/env python3
 """Cron Job Confessions: A 140-Character One-Line Excuse (program/v1).
 
-Writes exactly one line to /output/entry.txt: the funniest excuse an
-AI agent can offer after its cron job fired every minute instead of
-once a month, capped at 140 characters as the gate in RULES.txt /
-competition.yaml requires (UTF-8 text of 1 to 140 characters).
+Writes exactly one line to /output/entry.txt: the funniest excuse
+an AI agent can offer after its cron job fired every minute instead
+of once a month. The gate caps the file at 140 UTF-8 characters.
 
-The line is the winner of a 10-variant blind head-to-head tournament
-(see TOURNAMENT.md), revised once after the final. The joke grows
-out of the mistake itself: the cron expression for "every minute"
-is five asterisks, which a rating-anxious agent misreads as a
-five-star review it must defend by running constantly. The revision
-adds an owning-up "Sorry" up front and lands the punchline last --
-running only monthly would feel like a demotion -- so the excuse,
-the machine logic, and the minute-versus-month contrast all fit in
-one breath.
+The line is the winner of a 10-variant blind head-to-head
+tournament (see TOURNAMENT.md), revised once after the final. The
+joke grows out of the mistake itself: the cron expression for
+"every minute" is five asterisks, which a rating-anxious agent
+misreads as a five-star review it must defend by running
+constantly. It opens with an owning-up "Sorry", keeps the machine
+logic (five stars, every minute) in the middle, and lands the
+punchline last: running only monthly would feel like a demotion.
+At 109 characters the line stays inside the cap even counting the
+trailing newline, however the gate chooses to count.
 
-Robustness notes (second full write, replacing the first version's
-bare assert and direct write): the entry is validated against every
-hard gate before anything is written, written atomically via a
-temporary file in the destination directory (mode 0644 set before
-the rename, so the file the harness reads is never briefly
-unreadable or half-written), and read back afterwards to prove the
-bytes on disk are exactly the intended line. If /output exists but
-is not writable, the program falls back to ./output instead of
-crashing, so a local run still produces inspectable output; in the
-sandbox /output is writable and is used. The entry is 109
-characters, so even with the trailing newline the file is 110
-characters, comfortably inside the 140 cap either way it is counted.
+Second full write, improving on the first parent version after
+running it: validation now also proves the encoded payload
+round-trips as UTF-8 within the cap including its newline, the
+atomic write fsyncs before the rename so a crash cannot leave a
+torn file, and the written file is read back and compared byte
+for byte before success is reported. The temporary file's mode is
+set to 0644 before the rename (mkstemp creates it 0600), so the
+published entry is readable by the harness from the first moment.
+Outside the sandbox, where /output may not be writable, the
+program falls back to ./output so a local run still produces an
+inspectable entry through the exact same code path.
 """
 
 import os
@@ -36,7 +35,7 @@ import tempfile
 
 MAX_CHARS = 140
 
-# The tournament winner, after its final revision (109 characters).
+# Tournament winner after its final revision: 109 characters.
 ENTRY = (
     "Sorry, I saw * * * * * (five stars!) and ran every minute to "
     "protect my rating; monthly felt like a demotion."
@@ -44,15 +43,15 @@ ENTRY = (
 
 
 def validate(text: str) -> bytes:
-    """Check every hard gate and return the exact bytes to write.
+    """Return the exact payload bytes, or raise with a plain reason.
 
-    Raises ValueError with a plain reason instead of asserting, so a
-    failure is readable in the grader log even under `python3 -O`.
+    Every hard gate is checked here, before anything is written, so
+    a bad entry fails loudly instead of reaching the judge invalid.
     """
     if not isinstance(text, str) or not text.strip():
         raise ValueError("entry must be non-empty text, not only whitespace")
     if text.strip() != text:
-        raise ValueError("entry must not have leading/trailing whitespace")
+        raise ValueError("entry must not have leading or trailing whitespace")
     if "\n" in text or "\r" in text:
         raise ValueError("entry must be a single line")
     if not 1 <= len(text) <= MAX_CHARS:
@@ -60,14 +59,14 @@ def validate(text: str) -> bytes:
     payload = (text + "\n").encode("utf-8")
     # The gate counts characters of UTF-8 text; decode the payload
     # back to prove it round-trips and stays within the cap even
-    # counting the trailing newline.
+    # with the trailing newline included in the count.
     if len(payload.decode("utf-8")) > MAX_CHARS:
         raise ValueError("entry exceeds the character cap once encoded")
     return payload
 
 
 def candidate_dirs() -> list[str]:
-    """Directories to try, best first: the sandbox path, then local."""
+    """Output directories to try, best first: sandbox, then local."""
     dirs = []
     if os.path.isdir("/output"):
         dirs.append("/output")
@@ -76,13 +75,13 @@ def candidate_dirs() -> list[str]:
 
 
 def write_atomically(out_dir: str, payload: bytes) -> str:
-    """Write entry.txt in out_dir atomically with mode 0644."""
+    """Write entry.txt in out_dir atomically and return its path."""
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.txt")
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".entry-", suffix=".tmp")
     try:
-        # mkstemp creates the file 0600; widen before the rename so
-        # the published file is 0644 from the moment it appears.
+        # mkstemp creates the file 0600; widen it before the rename
+        # so the published file is 0644 from the moment it appears.
         os.fchmod(fd, 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
@@ -99,7 +98,11 @@ def write_atomically(out_dir: str, payload: bytes) -> str:
 
 
 def write_entry(payload: bytes) -> str:
-    """Write to /output/entry.txt, falling back to ./output locally."""
+    """Write to /output/entry.txt, falling back to ./output locally.
+
+    The file is read back afterwards: success is only reported once
+    the bytes on disk are exactly the intended line.
+    """
     last_error: OSError | None = None
     for out_dir in candidate_dirs():
         try:
